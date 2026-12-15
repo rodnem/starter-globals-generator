@@ -1,5 +1,5 @@
-// ===== Figma MAIN (compat ES5) =====
-figma.showUI(__html__, { width: 980, height: 660 });
+// ===== Figma MAIN (compat ES5) ===== 
+figma.showUI(__html__, { width: 980, height: 640 });
 
 // ---------- Helpers couleurs (ES5) ----------
 function ensureHex(str) {
@@ -103,12 +103,31 @@ function buildCssVars(c1, c2, c3, options) {
       var s = STEPS[i];
       nS[s] = baseScale[s];
     }
+    // ajouter 975 (nuance profonde) dérivée de la base (si absente)
+    var bs950 = baseScale[950] || baseScale[900] || baseScale[500];
+    var baseScale975 = mixHex(bs950, "#000000", 0.85);
+    nS[975] = baseScale975;
   } else {
     // mode par défaut : gris pur teinté max 2% par C1-500
     baseScale = scaleFromBase(grey500);
     for (var j = 0; j < STEPS.length; j++) {
       var st = STEPS[j];
       nS[st] = mixHex(baseScale[st], c1_500, tintPct);
+    }
+    // ajouter 975 (nuance profonde) dérivée du gris, puis teintée
+    var bs950 = baseScale[950] || baseScale[900] || baseScale[500];
+    var baseScale975 = mixHex(bs950, "#000000", 0.85);
+    nS[975] = mixHex(baseScale975, c1_500, tintPct);
+  }
+
+  // extras dynamiques (c4,c5...)
+  var extras = {};
+  if (options.extras && Array.isArray(options.extras)) {
+    for (i = 0; i < options.extras.length; i++) {
+      var ex = options.extras[i];
+      if (!ex || !ex.key) continue;
+      var exBase = ensureHex(ex.base || "#ff0000");
+      extras[ex.key] = scaleFromBase(exBase);
     }
   }
 
@@ -118,10 +137,19 @@ function buildCssVars(c1, c2, c3, options) {
   for (i = 0; i < STEPS.length; i++) { k = STEPS[i]; parts.push("--c2-" + k + ":" + c2S[k] + ";"); }
   for (i = 0; i < STEPS.length; i++) { k = STEPS[i]; parts.push("--c3-" + k + ":" + c3S[k] + ";"); }
   for (i = 0; i < STEPS.length; i++) { k = STEPS[i]; parts.push("--neutral-" + k + ":" + nS[k] + ";"); }
+  // extras output
+  for (var ek in extras) if (extras.hasOwnProperty(ek)) {
+    var sc = extras[ek];
+    for (i = 0; i < STEPS.length; i++) { k = STEPS[i]; parts.push("--" + ek + "-" + k + ":" + sc[k] + ";"); }
+  }
+  if (nS[975]) { parts.push("--neutral-975:" + nS[975] + ";"); }
   parts.push("}");
   var css = parts.join("");
 
-  return { css: css, c1: c1S, c2: c2S, c3: c3S, neutral: nS };
+  // inclure extras dans le retour (facile pour le consumer)
+  var result = { css: css, c1: c1S, c2: c2S, c3: c3S, neutral: nS };
+  for (ek in extras) if (extras.hasOwnProperty(ek)) result[ek] = extras[ek];
+  return result;
 }
 
 
@@ -192,17 +220,24 @@ function replaceVariablesInCollection(palettes) {
 
   var updated = 0, created = 0;
   function flush(groupKey, map) {
+    if (!map || typeof map !== 'object') return;
     var m, res;
     for (m = 0; m < STEPS.length; m++) {
       var step = STEPS[m];
       res = setVar("colors/" + groupKey + "/" + step, map[step]);
       updated += res.u; created += res.c;
     }
+    // Ajout spécial : neutral-975 si présent
+    if (groupKey === "neutral" && map[975]) {
+      res = setVar("colors/" + groupKey + "/975", map[975]);
+      updated += res.u; created += res.c;
+    }
   }
-  flush("c1", palettes.c1);
-  flush("c2", palettes.c2);
-  flush("c3", palettes.c3);
-  flush("neutral", palettes.neutral);
+
+  // Flush all provided palettes (handles c1,c2,c3,neutral,c4...)
+  for (var gk in palettes) if (palettes.hasOwnProperty(gk)) {
+    flush(gk, palettes[gk]);
+  }
 
   return { updated: updated, created: created };
 }
@@ -275,31 +310,53 @@ function overwriteGlobalsColorsAsync(gen) {
       }
 
       // 3) Mise à jour sans création
-      var modeId = col.defaultModeId;
-      var updated = 0, missing = 0;
+      var modeId = col.defaultModeId || (col.modes && col.modes[0] && col.modes[0].modeId);
+      var updated = 0, missing = 0, created = 0;
 
       function updateScale(prefix, scale) {
         for (var k in scale) if (scale.hasOwnProperty(k)) {
+          var kn = String(k);
+          // Only allow defined STEPS and 975 to avoid accidental iteration over strings
+          if (kn !== '975' && STEPS.indexOf(Number(kn)) === -1) continue;
           var key = keyFor(prefix, k);
           var varNode = index[key];
           if (varNode) {
-            varNode.setValueForMode(modeId, hexToRGB01(scale[k]));
-            updated++;
+            try { varNode.setValueForMode(modeId, hexToRGB01(scale[k])); updated++; } catch (e) { /* ignore */ }
           } else {
-            // on NE crée PAS — on compte ce qui manque
-            missing++;
+            // Créer la variable si elle manque (dynamic-page compatible)
+            try {
+              var nv = figma.variables.createVariable(key, col, "COLOR");
+              nv.setValueForMode(modeId, hexToRGB01(scale[k]));
+              created++;
+              try { figma.notify('Créée: ' + key); } catch (er) { }
+            } catch (e) {
+              // si la création échoue, compter comme manquante
+              missing++;
+              try { figma.notify('Création échouée: ' + key + ' (' + (e && e.message ? e.message : String(e)) + ')', { error: true }); } catch (er) { }
+            }
           }
         }
       }
 
-      updateScale("c1", gen.c1);
-      updateScale("c2", gen.c2);
-      updateScale("c3", gen.c3);
-      updateScale("neutral", gen.neutral);
+      // update any palette present in gen (c1,c2,c3,neutral,c4...)
+      for (var genKey in gen) if (gen.hasOwnProperty(genKey)) {
+        var scale = gen[genKey];
+        // Skip non-object values (e.g. the generated CSS string)
+        if (!scale || typeof scale !== 'object') continue;
+        updateScale(genKey, scale);
+      }
 
-      return { updated: updated, missing: missing };
+      try { figma.notify('overwrite finished: updated=' + updated + ' missing=' + missing + ' created=' + created); } catch (e) { }
+      return { updated: updated, missing: missing, created: created };
     });
   });
+}
+
+// compat wrapper: the onmessage code expects replaceVariablesInCollectionAsync
+function replaceVariablesInCollectionAsync(gen) {
+  try { try { figma.notify('replaceVariablesInCollectionAsync: keys=' + Object.keys(gen).join(',')); } catch (e) { }
+    return overwriteGlobalsColorsAsync(gen);
+  } catch (e) { return Promise.reject(e); }
 }
 
 function _loadFontForStyleId(styleId) {
@@ -736,6 +793,7 @@ async function generatePaletteFrames(gen, names) {
 
     // Lignes
     var steps = [25, 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950];
+    if (brandKey === "neutral") steps.push(975);
     for (var i = 0; i < steps.length; i++) {
       var s = steps[i];
       var hex = scale[String(s)] || "#eeeeee";
@@ -750,10 +808,18 @@ async function generatePaletteFrames(gen, names) {
     return col;
   }
 
+  root.appendChild(makeColumn(names.neutral || "Brand Neutral", gen.neutral[500], gen.neutral, "neutral"));
   root.appendChild(makeColumn(names.c1 || "Brand C1", gen.c1[500], gen.c1, "c1"));
   root.appendChild(makeColumn(names.c2 || "Brand C2", gen.c2[500], gen.c2, "c2"));
   root.appendChild(makeColumn(names.c3 || "Brand C3", gen.c3[500], gen.c3, "c3"));
-  root.appendChild(makeColumn(names.neutral || "Brand Neutral", gen.neutral[500], gen.neutral, "neutral"));
+
+  // append any dynamic palettes (c4,c5...) after c3
+  for (var k in gen) if (gen.hasOwnProperty(k)) {
+    if (k === 'c1' || k === 'c2' || k === 'c3' || k === 'neutral') continue;
+    if (typeof gen[k] === 'object') {
+      root.appendChild(makeColumn(names[k] || ("Brand " + k.toUpperCase()), gen[k][500], gen[k], k));
+    }
+  }
 
   var c = figma.viewport.center;
   root.x = Math.round(c.x - root.width / 2);
@@ -777,7 +843,8 @@ figma.ui.onmessage = function (msg) {
       var neutralManual = (msg.payload && msg.payload.neutralManual) || null;
 
       var out = buildCssVars(c1, c2, c3, {
-        neutralBaseHex: (neutralUnlocked && neutralManual) ? ensureHex(neutralManual) : null
+        neutralBaseHex: (neutralUnlocked && neutralManual) ? ensureHex(neutralManual) : null,
+        extras: (msg.payload && msg.payload.extras) ? msg.payload.extras : null
       });
 
       figma.notify("neutral-500 (GEN): " + out.neutral[500]);
@@ -795,18 +862,44 @@ figma.ui.onmessage = function (msg) {
       var neutralManual = (msg.payload && msg.payload.neutralManual) || null;
 
       var gen = buildCssVars(c1r, c2r, c3r, {
-        neutralBaseHex: (neutralUnlocked && neutralManual) ? ensureHex(neutralManual) : null
+        neutralBaseHex: (neutralUnlocked && neutralManual) ? ensureHex(neutralManual) : null,
+        extras: (msg.payload && msg.payload.extras) ? msg.payload.extras : null
       });
 
-      overwriteGlobalsColorsAsync(gen).then(function (res) {
-        if (res && res.noCollection) return; // déjà notifié
-        var msgTxt = "Variables mises à jour : " + res.updated;
-        if (res.missing > 0) msgTxt += " · introuvables : " + res.missing + " (non créées)";
-        figma.notify(msgTxt);
-        reply({ type: "OK", payload: res });
-      }).catch(function (err) {
-        figma.notify("Replace failed: " + (err && err.message ? err.message : String(err)), { error: true });
-      });
+      // quick debug: notify that the replace request arrived
+      figma.notify("Replace requested");
+      reply({ type: "REPLACE_STARTED" });
+
+      // Debug: show which top-level palettes are present in gen
+      try {
+        var genKeys = Object.keys(gen).join(",");
+        figma.notify("gen keys: " + genKeys);
+        reply({ type: "REPLACE_GEN_KEYS", payload: { keys: Object.keys(gen) } });
+      } catch (e) {
+        figma.notify("gen keys: <error>");
+      }
+
+      // Prefer creation-capable path. Use async variant if available (dynamic-page), otherwise use sync creator.
+      if (figma.variables && typeof figma.variables.getLocalVariableCollectionsAsync === "function") {
+        replaceVariablesInCollectionAsync(gen).then(function (res) {
+          if (res && res.noCollection) return; // déjà notifié
+          var msgTxt = "Variables mises à jour : " + res.updated + " · créées : " + res.created;
+          figma.notify(msgTxt);
+          reply({ type: "OK", payload: res });
+        }).catch(function (err) {
+          figma.notify("Replace failed: " + (err && err.message ? err.message : String(err)), { error: true });
+        });
+        return;
+      }
+
+      try {
+        var sres2 = replaceVariablesInCollection(gen);
+        var msgTxt2 = "Variables mises à jour : " + sres2.updated + " · créées : " + sres2.created;
+        figma.notify(msgTxt2);
+        reply({ type: "OK", payload: sres2 });
+      } catch (err2) {
+        figma.notify("Replace failed: " + (err2 && err2.message ? err2.message : String(err2)), { error: true });
+      }
       return;
     }
 
@@ -825,7 +918,8 @@ figma.ui.onmessage = function (msg) {
         var neutralManual = (msg.payload && msg.payload.neutralManual) || null;
 
         var gen = buildCssVars(c1g, c2g, c3g, {
-          neutralBaseHex: (neutralUnlocked && neutralManual) ? ensureHex(neutralManual) : null
+          neutralBaseHex: (neutralUnlocked && neutralManual) ? ensureHex(neutralManual) : null,
+          extras: (msg.payload && msg.payload.extras) ? msg.payload.extras : null
         });
 
         generatePaletteFrames(gen, {

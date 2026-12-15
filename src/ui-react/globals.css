@@ -23,13 +23,14 @@ body{
 .ui-wrap{ padding:12px; display:grid;gap:16px; }
 
 /* --------------------------------------------------------------------------
-   En-tête (brand row) : 🌱 + titre + bouton à droite
+   En-tête (plugin row) : 🌱 + titre + bouton à droite
    -------------------------------------------------------------------------- */
 .brand-row{
   display:flex; align-items:center; justify-content:space-between;
-  gap:12px; margin-bottom:12px;
+  gap:12px; margin-bottom:12px; height:24px
 }
-.brand-left{ display:flex; align-items:center; gap:8px }
+.plugin-name{ display:flex; align-items:center; gap:8px; position:fixed; top:12px; left:12px}
+.cta-pack{ display:flex; gap:12px; position:fixed; top:12px; right:12px}
 .sprout{ font-size:32px; line-height:1 }
 .brand{ font-weight:700; font-size:16px }
 .muted{ font-size:12px; color:var(--muted) }
@@ -63,8 +64,40 @@ body{
    Grille 4 colonnes
    -------------------------------------------------------------------------- */
 .grid{ display:grid }
-.grid-4{ grid-template-columns:repeat(4, minmax(0,1fr)) }
+.grid-4{ grid-template-columns:repeat(4, minmax(0,1fr)); align-items:start; }
 .gap-3{ gap:12px }
+
+/* --------------------------------------------------------------------------
+   Cols area: horizontal scrolling container + add button on the right
+   -------------------------------------------------------------------------- */
+.cols-area{ display:flex; gap:12px; align-items:flex-start; }
+.cols-scroll{ display:flex; gap:12px; overflow-x:auto; align-items:flex-start; }
+.add-wrap{ display:flex; align-items:center; margin-right:12px; }
+.add-palette{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  min-width:32px;
+  padding:12px;
+  border:1px solid var(--border);
+  border-radius:8px;
+  background:#fff;
+  color:#111;
+  cursor:pointer;
+  user-select:none;
+  min-height:490px;
+}
+.add-palette .add-plus{ font-size:20px; line-height:1 }
+.add-palette .add-label{ writing-mode:unset; transform:none; font-size:12px; opacity:.95 }
+
+/* Export dropdown menu (header) */
+.export-wrap{ position:relative ; margin-top:0px !important;}
+.export-menu{ position:absolute; top:31px; left:0; background:#fefefe; border:1px solid var(--border); border-radius:8px; padding:8px; box-shadow:0 8px 24px rgba(0,0,0,.08); z-index:30; display:flex; flex-direction:column; gap:6px }
+.export-menu .export-item{ min-width:80px; text-align:left; background:#fff }
+.export-menu .export-item:hover{ background:#f7f7f7 }
+.add-palette:hover{ background:#f7f7f7 }
+
 
 /* --------------------------------------------------------------------------
    Carte colonne (palette)
@@ -74,6 +107,7 @@ body{
   border-radius:8px;
   overflow:hidden;
   background:#fff;
+  min-width: 215px;
 }
 
 /* --------------------------------------------------------------------------
@@ -81,9 +115,9 @@ body{
    -------------------------------------------------------------------------- */
 .card-head{
   display:flex; align-items:center; justify-content:space-between;
-  gap:10px; padding:10px 12px;
+  gap:10px; padding:0px 12px;
   /* garde la hauteur minimale actuelle */
-  min-height:80px;
+  min-height:56px;
 }
 .head-left{ display:flex; flex-direction:column; gap:4px }
 .head-title{ font-weight:700; font-size:14px; line-height:1.2 }
@@ -108,7 +142,7 @@ body{
    -------------------------------------------------------------------------- */
 .sw-row{
   display:flex; align-items:center;
-  height:32px; padding:0 8px;
+  height:36px; padding:0 8px;
   cursor:pointer; user-select:none;
   justify-content: space-between;
 }

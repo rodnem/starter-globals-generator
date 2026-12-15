@@ -66,15 +66,10 @@ function safeCopy(text: string) {
   }
 
   // Optionnel : petit toast si tu en as déjà un
-  showToast?.(`Copied ${value.toUpperCase()}`);
-  const safeCopy = (value: string) => {
-    navigator?.clipboard?.writeText?.(value).catch(() => { });
-    // toast non bloquant
-    const w: any = window;
-    if (w && typeof w.showToast === "function") {
-      w.showToast(`Copied ${value.toUpperCase()}`);
-    }
-  };
+  const w: any = window;
+  if (w && typeof w.showToast === "function") {
+    w.showToast(`Copied ${value.toUpperCase()}`);
+  }
 }
 
 
@@ -151,15 +146,46 @@ function A11yPill({ hex }: { hex: string }) {
 /** ----- Parse le CSS envoyé par le main en palettes ----- */
 function parseCssToPalettes(css: string) {
   // css attendu: ":root{--c1-25:#xxxxxx;--c1-50:#xxxxxx;...--neutral-950:#xxxxxx}"
-  const groups = { c1: {} as Record<number, string>, c2: {} as Record<number, string>, c3: {} as Record<number, string>, neutral: {} as Record<number, string> }
-  const re = /--(c1|c2|c3|neutral)-(\d{2,3}):\s*(#[0-9a-fA-F]{6})/g
+  const groups = {} as Record<string, Record<number, string>>
+  const re = /--(c\d+|neutral)-(\d{2,3}):\s*(#[0-9a-fA-F]{6})/g
   let m: RegExpExecArray | null
   while ((m = re.exec(css))) {
-    const g = m[1] as "c1" | "c2" | "c3" | "neutral"
-    const step = parseInt(m[2], 10) as number
-    groups[g][step] = m[3].toLowerCase()
+    const g = m[1] as string;
+    const step = parseInt(m[2], 10) as number;
+    if (!groups[g]) groups[g] = {} as Record<number, string>;
+    groups[g][step] = m[3].toLowerCase();
   }
   return groups
+}
+
+// Client-side small palette generator (light fallback to render extras immediately)
+const LIGHTEN: Record<number, number> = { 25: 0.92, 50: 0.85, 100: 0.75, 200: 0.60, 300: 0.45, 400: 0.30 };
+const DARKEN: Record<number, number> = { 600: 0.16, 700: 0.30, 800: 0.45, 900: 0.60, 950: 0.75 };
+function hexToRgbLocal(hex: string) {
+  const h = ensureHex(hex).slice(1);
+  const n = parseInt(h, 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+function _rgbToHexLocal(r: number, g: number, b: number) {
+  const pad = (n: number) => n.toString(16).padStart(2, "0");
+  return ("#" + pad(r) + pad(g) + pad(b)).toLowerCase();
+}
+function mixHexLocal(aHex: string, bHex: string, t: number) {
+  const A = hexToRgbLocal(aHex), B = hexToRgbLocal(bHex);
+  const k = Math.max(0, Math.min(1, t));
+  return _rgbToHexLocal(
+    Math.round(A.r + (B.r - A.r) * k),
+    Math.round(A.g + (B.g - A.g) * k),
+    Math.round(A.b + (B.b - A.b) * k)
+  );
+}
+function scaleFromBaseLocal(baseHex: string) {
+  baseHex = ensureHex(baseHex);
+  const scale: Record<number, string> = { 500: baseHex } as Record<number, string>;
+  const white = "#ffffff", black = "#000000" as const;
+  for (const k in LIGHTEN) scale[Number(k)] = mixHexLocal(baseHex, white, (LIGHTEN as any)[k]);
+  for (const k in DARKEN) scale[Number(k)] = mixHexLocal(baseHex, black, (DARKEN as any)[k]);
+  return scale;
 }
 
 function CardHead({
@@ -233,11 +259,12 @@ function ColumnCard({
   onChange?: (v: string) => void
   subtitle?: string
 }) {
+  const displaySteps = palette && palette[975] ? [...STEPS, 975] : STEPS;
   return (
     <div className="col-card">
       <CardHead title={title} value={value} readOnly={readOnly} onChange={onChange} subtitle={subtitle} />
       <div>
-        {STEPS.map((s) => (
+        {displaySteps.map((s) => (
           <SwatchRow key={s} label={s} hex={palette?.[s]} onCopy={safeCopy} />))}
       </div>
 
@@ -256,8 +283,13 @@ export default function App() {
   const [neutralLocked, setNeutralLocked] = useState(true);
   const [neutralManual, setNeutralManual] = useState("#808080");
 
+  // Palettes additionnelles (c4, c5 ...)
+  const [extras, setExtras] = useState<{ key: string; base: string }[]>([]);
+  const updateExtraBase = (key: string, hex: string) => setExtras((prev) => prev.map((p) => (p.key === key ? { ...p, base: hex } : p)));
+
   // CSS reçu du main + palettes parsées
   const [css, setCss] = useState<string>("")
+  const [exportOpen, setExportOpen] = useState(false)
   const palettes = useMemo(() => parseCssToPalettes(css), [css])
 
 
@@ -287,6 +319,7 @@ export default function App() {
       <span>max. 2% C1 500</span>
     </label>
   )
+  const stepsForExport = palettes?.neutral?.[975] ? [...STEPS, 975] : STEPS;
 
 
   /** Listen CSS_READY du main (on ne touche pas à la logique) */
@@ -314,14 +347,20 @@ export default function App() {
           // ↓↓↓ ajout pour neutral
           neutralUnlocked: !neutralLocked,            // true si case décochée
           neutralManual: ensureHex(neutralManual),    // base neutral saisie
+          // extras dynamiques (c4,c5...)
+          extras: extras.map((e) => ({ key: e.key, base: ensureHex(e.base) })),
         },
       },
     }, "*")
-  }, [c1, c2, c3, neutralLocked, neutralManual]) // ← ajoute aussi ces deps
+  }, [c1, c2, c3, neutralLocked, neutralManual, extras]) // ← ajoute aussi ces deps
 
 
   /** Bouton Replace variables (même message) */
   const replaceVariables = () => {
+    // Immediate UI feedback so a click always shows something
+    const w: any = window;
+    if (w && typeof w.showToast === "function") w.showToast("Replace variables…");
+
     parent.postMessage({
       pluginMessage: {
         type: "REPLACE_VARIABLES",
@@ -332,6 +371,7 @@ export default function App() {
           // ↓↓↓ même logique côté replace
           neutralUnlocked: !neutralLocked,
           neutralManual: ensureHex(neutralManual),
+          extras: extras.map((e) => ({ key: e.key, base: ensureHex(e.base) })),
         },
       },
     }, "*")
@@ -347,6 +387,7 @@ export default function App() {
           c3: ensureHex(c3),
           neutralUnlocked: !neutralLocked,
           neutralManual: ensureHex(neutralManual),
+          extras: extras.map((e) => ({ key: e.key, base: ensureHex(e.base) })),
         },
       },
     }, "*")
@@ -360,19 +401,28 @@ export default function App() {
   return (
     <div className="ui-wrap">
       <div className="brand-row">
-        <div className="brand-left">
+        <div className="plugin-name">
           <span className="sprout">🌱</span>
           <div className="brand-texts">
             <div className="brand">Starter's globals generator</div>
-            <div className="muted">Génère tes palettes & remplace tes variables (Génération HSLuv ou Lab)</div>
+            <div className="muted">Génère & remplace tes variables couleurs globales</div>
           </div>
         </div>
-        <div style={{ display: "flex", gap: "12px" }}>
+        <div className="cta-pack" style={{ display: "flex", gap: "12px" }}>
+          <div className="export-wrap" style={{ position: 'relative' }}>
+            <button className="btn" onClick={() => setExportOpen((s) => !s)} aria-haspopup="menu" aria-expanded={exportOpen}>
+              <span>Export</span>
+              <span style={{ marginLeft: 8 }}>▾</span>
+            </button>
+            {exportOpen && (
+              <div className="export-menu" role="menu">
+                <button className="btn export-item" onClick={() => { safeCopy(cssExport); setExportOpen(false); }} role="menuitem">CSS</button>
+                <button className="btn export-item" onClick={() => { safeCopy(buildCalcss({ c1, c2, c3, neutral: neutral500 }, palettes, stepsForExport)); setExportOpen(false); }} role="menuitem">CALCSS</button>
+                <button className="btn export-item" onClick={() => { safeCopy(buildScss(palettes, stepsForExport)); setExportOpen(false); }} role="menuitem">SCSS</button>
+              </div>
+            )}
+          </div>
           <button className="btn" onClick={generateFrames}>
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path d="M4.66634 10.6666C4.53449 10.6666 4.40559 10.7057 4.29596 10.779C4.18633 10.8523 4.10088 10.9564 4.05042 11.0782C3.99996 11.2 3.98676 11.3341 4.01248 11.4634C4.03821 11.5927 4.1017 11.7115 4.19494 11.8047C4.28817 11.898 4.40696 11.9614 4.53628 11.9872C4.6656 12.0129 4.79965 11.9997 4.92146 11.9492C5.04328 11.8988 5.1474 11.8133 5.22065 11.7037C5.29391 11.5941 5.33301 11.4652 5.33301 11.3333C5.33301 11.1565 5.26277 10.9869 5.13775 10.8619C5.01272 10.7369 4.84315 10.6666 4.66634 10.6666ZM12.7063 7.99998L13.5263 7.17998C13.9009 6.80498 14.1112 6.29665 14.1112 5.76665C14.1112 5.23664 13.9009 4.72831 13.5263 4.35331L11.6397 2.47331C11.2647 2.09878 10.7563 1.88841 10.2263 1.88841C9.69634 1.88841 9.18801 2.09878 8.81301 2.47331L7.99967 3.29331C7.9892 2.76984 7.77388 2.27135 7.39993 1.90489C7.02599 1.53842 6.52325 1.33321 5.99967 1.33331H3.33301C2.80257 1.33331 2.29387 1.54403 1.91879 1.9191C1.54372 2.29417 1.33301 2.80288 1.33301 3.33331V12.6666C1.33301 13.1971 1.54372 13.7058 1.91879 14.0809C2.29387 14.4559 2.80257 14.6666 3.33301 14.6666H12.6663C13.1968 14.6666 13.7055 14.4559 14.0806 14.0809C14.4556 13.7058 14.6663 13.1971 14.6663 12.6666V9.99998C14.6664 9.47641 14.4612 8.97367 14.0948 8.59972C13.7283 8.22578 13.2298 8.01045 12.7063 7.99998ZM6.66634 12.6666C6.66634 12.8435 6.5961 13.013 6.47108 13.1381C6.34605 13.2631 6.17649 13.3333 5.99967 13.3333H3.33301C3.1562 13.3333 2.98663 13.2631 2.8616 13.1381C2.73658 13.013 2.66634 12.8435 2.66634 12.6666V3.33331C2.66634 3.1565 2.73658 2.98693 2.8616 2.86191C2.98663 2.73688 3.1562 2.66665 3.33301 2.66665H5.99967C6.17649 2.66665 6.34605 2.73688 6.47108 2.86191C6.5961 2.98693 6.66634 3.1565 6.66634 3.33331V12.6666ZM7.99967 5.17331L9.75967 3.41331C9.88458 3.28915 10.0536 3.21945 10.2297 3.21945C10.4058 3.21945 10.5748 3.28915 10.6997 3.41331L12.5863 5.33331C12.7105 5.45822 12.7802 5.62719 12.7802 5.80331C12.7802 5.97944 12.7105 6.1484 12.5863 6.27331L10.6663 8.19331L7.99967 10.8266V5.17331ZM13.333 12.6666C13.333 12.8435 13.2628 13.013 13.1377 13.1381C13.0127 13.2631 12.8432 13.3333 12.6663 13.3333H7.87967C7.94806 13.1357 7.98627 12.929 7.99301 12.72L11.3797 9.33331H12.6663C12.8432 9.33331 13.0127 9.40355 13.1377 9.52858C13.2628 9.6536 13.333 9.82317 13.333 9.99998V12.6666Z" fill="black" />
-            </svg>
-
             <span>Generate frames</span>
           </button>
           <button className="btn btn--invert" onClick={replaceVariables}>
@@ -385,55 +435,29 @@ export default function App() {
         </div>
       </div>
 
-      <div className="grid grid-4 gap-3">
-        <ColumnCard title="Brand C1" value={c1} onChange={setC1} palette={palettes.c1 || {}} />
-        <ColumnCard title="Brand C2" value={c2} onChange={setC2} palette={palettes.c2 || {}} />
-        <ColumnCard title="Brand C3" value={c3} onChange={setC3} palette={palettes.c3 || {}} />
-        <ColumnCard title="Brand Neutral" value={neutralInputValue} readOnly={neutralLocked} onChange={(v) => !neutralLocked && setNeutralManual(v)} subtitle={neutralSubtitle} palette={palettes.neutral || {}} />
-      </div>
+      <div className="cols-area">
+        <div className="cols-scroll">
+          <ColumnCard title="Neutral" value={neutralInputValue} readOnly={neutralLocked} onChange={(v) => !neutralLocked && setNeutralManual(v)} subtitle={neutralSubtitle} palette={palettes.neutral || {}} />
+          <ColumnCard title="C1" value={c1} onChange={setC1} palette={palettes.c1 || {}} />
+          <ColumnCard title="C2" value={c2} onChange={setC2} palette={palettes.c2 || {}} />
+          <ColumnCard title="C3" value={c3} onChange={setC3} palette={palettes.c3 || {}} />
+          {extras.map((e) => (
+            <ColumnCard key={e.key} title={e.key.toUpperCase()} value={e.base} onChange={(v) => updateExtraBase(e.key, v)} palette={palettes[e.key] || scaleFromBaseLocal(e.base)} />
+          ))}
+        </div>
 
-      {/* --- Export for dev --- */}
-      <div className="col-card">
-        <div className="card-head" style={{ justifyContent: "space-between" }}>
-          <div className="head-title">Export for dev</div>
-          <div className="export-actions" style={{ display: "flex", gap: "8px" }}>
-            <button
-              className="btn"
-              onClick={() => {
-                // CSS standard (ta variable cssExport, ou css si c’est la bonne)
-                safeCopy(cssExport);
-              }}
-            >
-              CSS
-            </button>
-            <button
-              className="btn"
-              onClick={() => {
-                // CALCSS (bases + palettes + steps)
-                // bases = { c1, c2, c3, neutral: neutral500 }
-                safeCopy(
-                  buildCalcss(
-                    { c1, c2, c3, neutral: neutral500 },
-                    palettes,
-                    STEPS
-                  )
-                );
-              }}
-            >
-              CALCSS
-            </button>
-            <button
-              className="btn"
-              onClick={() => {
-                // SCSS (palettes + steps)
-                safeCopy(buildScss(palettes, STEPS));
-              }}
-            >
-              SCSS
-            </button>
-          </div>
+        <div className="add-wrap">
+          <button className="add-palette" onClick={() => {
+            const next = 4 + extras.length;
+            const k = "c" + String(next);
+            setExtras((p) => [...p, { key: k, base: "#ff0000" }]);
+          }} aria-label="Add a color palette">
+            <span className="add-plus">＋</span>
+          </button>
         </div>
       </div>
+
+
     </div>
   )
 }

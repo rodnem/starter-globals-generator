@@ -71,27 +71,40 @@ function baseHslVar(h: number, s: number, l: number) {
  * }
  */
 export function buildCalcss(
-  bases: { c1: string; c2: string; c3: string; neutral: string },
-  palettes: { c1: Palette; c2: Palette; c3: Palette; neutral: Palette },
+  bases: Record<string, string>,
+  palettes: Record<string, Palette>,
   steps: number[]
 ) {
-  const b1 = hexToHsl(bases.c1);
-  const b2 = hexToHsl(bases.c2);
-  const b3 = hexToHsl(bases.c3);
-  const bn = hexToHsl(bases.neutral);
+  // Collect base HSL for known and dynamic palettes (try bases first, then 500 from palettes)
+  const baseMap: Record<string, { h: number; s: number; l: number }> = {};
+  if (bases.c1) baseMap.c1 = hexToHsl(bases.c1);
+  if (bases.c2) baseMap.c2 = hexToHsl(bases.c2);
+  if (bases.c3) baseMap.c3 = hexToHsl(bases.c3);
+  if (bases.neutral) baseMap.neutral = hexToHsl(bases.neutral);
+
+  for (const key of Object.keys(palettes)) {
+    if (!baseMap[key]) {
+      const candidate = palettes[key]?.[500] ?? palettes[key]?.["500"];
+      if (isHexString(candidate)) baseMap[key] = hexToHsl(candidate as string);
+    }
+  }
 
   const out: string[] = [];
   out.push(`:root {`);
-  out.push(`  --c1-base: ${baseHslVar(b1.h, b1.s, b1.l)};`);
-  out.push(`  --c2-base: ${baseHslVar(b2.h, b2.s, b2.l)};`);
-  out.push(`  --c3-base: ${baseHslVar(b3.h, b3.s, b3.l)};`);
-  out.push(`  --neutral-base: ${baseHslVar(bn.h, bn.s, bn.l)};`);
+  // Emit base vars in deterministic order when present
+  const ordered = ["c1", "c2", "c3", "neutral"];
+  for (const k of ordered) {
+    if (baseMap[k]) out.push(`  --${k}-base: ${baseHslVar(baseMap[k].h, baseMap[k].s, baseMap[k].l)};`);
+  }
+  for (const k of Object.keys(baseMap)) {
+    if (ordered.indexOf(k) === -1) out.push(`  --${k}-base: ${baseHslVar(baseMap[k].h, baseMap[k].s, baseMap[k].l)};`);
+  }
   out.push(``);
 
-  const emit = (key: "c1" | "c2" | "c3" | "neutral", base: { s: number; l: number }) => {
-    const varName = key; // identique
+  const emit = (key: string, base: { s: number; l: number }) => {
+    const varName = key;
     for (const step of steps) {
-      const raw = palettes[key]?.[step] ?? palettes[key]?.[String(step)];
+      const raw = (palettes[key] as Palette)?.[step] ?? (palettes[key] as Palette)?.[String(step)];
       if (!isHexString(raw)) continue;
       const hex = normalizeHex(raw);
       const { s, l } = hexToHsl(hex);
@@ -104,10 +117,10 @@ export function buildCalcss(
     out.push(``);
   };
 
-  emit("c1", b1);
-  emit("c2", b2);
-  emit("c3", b3);
-  emit("neutral", bn);
+  // Emit all palettes found
+  for (const k of Object.keys(palettes)) {
+    if (baseMap[k]) emit(k, baseMap[k]);
+  }
 
   out.push(`}`);
   return out.join("\n");
@@ -115,23 +128,20 @@ export function buildCalcss(
 
 /** SCSS simple : $c1-25: #XXXXXX; ... (ordre selon steps) */
 export function buildScss(
-  palettes: { c1: Palette; c2: Palette; c3: Palette; neutral: Palette },
+  palettes: Record<string, Palette>,
   steps: number[]
 ) {
   const out: string[] = [];
-  const emit = (key: "c1" | "c2" | "c3" | "neutral") => {
+  const emit = (key: string) => {
     out.push(`// ${key.toUpperCase()}`);
     for (const step of steps) {
-      const raw = palettes[key]?.[step] ?? palettes[key]?.[String(step)];
+      const raw = (palettes[key] as Palette)?.[step] ?? (palettes[key] as Palette)?.[String(step)];
       if (!isHexString(raw)) continue;
       const hex = normalizeHex(raw).toUpperCase();
       out.push(`$${key}-${step}: ${hex};`);
     }
     out.push(``);
   };
-  emit("c1");
-  emit("c2");
-  emit("c3");
-  emit("neutral");
+  for (const k of Object.keys(palettes)) emit(k);
   return out.join("\n");
 }
